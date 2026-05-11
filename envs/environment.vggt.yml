@@ -1,0 +1,22 @@
+name: meta-tta-recon-vggt
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - ffmpeg
+  - pip:
+      - torch @ https://download.pytorch.org/whl/cu128/torch-2.7.1%2Bcu128-cp310-cp310-manylinux_2_28_x86_64.whl
+      - torchvision @ https://download.pytorch.org/whl/cu128/torchvision-0.22.1%2Bcu128-cp310-cp310-manylinux_2_28_x86_64.whl
+      - torchaudio @ https://download.pytorch.org/whl/cu128/torchaudio-2.7.1%2Bcu128-cp310-cp310-manylinux_2_28_x86_64.whl
+      - einops
+      - huggingface_hub
+      - h5py
+      - numpy>=1.26.1
+      - opencv-python-headless
+      - peft
+      - pillow
+      - pytest
+      - pyyaml
+      - scipy
+      - tqdm

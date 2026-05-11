@@ -1,0 +1,7 @@
+name: dtu
+root: /wly/data/DTU
+num_frames: 16
+sampling_strategy: uniform
+max_candidate_frames: 64
+image_width: 518
+

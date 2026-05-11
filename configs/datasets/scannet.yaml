@@ -1,0 +1,6 @@
+name: scannet
+root: /wly/data/ScanNet
+num_frames: 100
+sampling_strategy: uniform
+max_candidate_frames: 300
+

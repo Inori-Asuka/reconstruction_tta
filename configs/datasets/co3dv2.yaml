@@ -1,0 +1,8 @@
+name: co3dv2
+root: /wly/data/Co3Dv2
+scenes: [cake]
+max_sequences: 2
+num_frames: 12
+sampling_strategy: uniform
+max_candidate_frames: 80
+image_width: 518

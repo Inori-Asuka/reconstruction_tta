@@ -1,0 +1,37 @@
+# VGGT + VPT with pointmap cross-view 3D consistency loss
+# Uses VGGT's own pointmap output — no external models needed.
+# See: vggt_tta_self_supervised_losses.md §8
+
+checkpoint: /wly/ckpt/vggt/model.pt
+run_name: vggt_vpt_pointmap_consistency
+output_root: outputs
+device: cuda
+overwrite: false
+seed: 47
+n_steps: 30
+opt_window_size: 10
+save_pred_cache: true
+
+data:
+  name: 7scenes
+  root: /wly/data/7-scenes
+  num_frames: 100
+  sampling_strategy: uniform
+  max_candidate_frames: 300
+
+adapter:
+  type: vpt
+  lr: 0.0002
+  vpt_token_len: 16
+  vpt_init_path: assets/vpt_init_tokens/vggt_vpt-16.pt
+
+objectives:
+  names: [pointmap_consistency]
+  weights:
+    pointmap_consistency: 1.0
+  pointmap_consistency:
+    edge_offsets: [1, 2]
+    bidirectional: true
+    sample_stride: 4
+    huber_delta: 0.1
+    min_depth: 0.0001

@@ -1,0 +1,105 @@
+# Frozen baseline evaluation — dataset matrix
+# Each dataset entry defines the split, frame sampling, and which tasks to run.
+# num_frames=null means use all available frames (best for short benchmark sequences).
+# frame_stride balances overlap (smaller=more overlap) vs coverage (larger=covers more of sequence).
+
+datasets:
+  # -----------------------------------------------------------------------
+  # Indoor RGB-D tracking — long sequences (500–1000 frames), ~1-2 fps
+  # frame_stride=1 keeps all frames; max_candidate_frames=180 bounds pool;
+  # num_frames=120 uniform → ~1.5x subsample, adjacent frames have full overlap
+  # -----------------------------------------------------------------------
+  - name: 7scenes
+    num_frames: 120
+    frame_stride: 1
+    max_candidate_frames: 200
+    tasks: [depth, pose, reconstruction]
+
+  # -----------------------------------------------------------------------
+  # ScanNet — test scenes, variable length
+  # frame_stride=3 at 30fps orig → 10fps → good overlap at walking speed
+  # -----------------------------------------------------------------------
+  - name: scannet
+    num_frames: 100
+    frame_stride: 3
+    max_candidate_frames: 350
+    tasks: [depth, pose, reconstruction]
+
+  # -----------------------------------------------------------------------
+  # DTU — turntable MVS, fixed 49 or 64 frames per scan
+  # Use all frames (tightly spaced, full overlap)
+  # -----------------------------------------------------------------------
+  - name: dtu
+    num_frames: null
+    frame_stride: 1
+    tasks: [depth, pose]
+
+  # -----------------------------------------------------------------------
+  # ETH3D — handheld MVS, variable frames per scene
+  # Use all frames (typically 30-200, good overlap)
+  # -----------------------------------------------------------------------
+  - name: eth3d
+    num_frames: null
+    frame_stride: 1
+    tasks: [depth, pose]
+
+  # -----------------------------------------------------------------------
+  # KITTI Depth (Eigen split) — driving, ~10fps
+  # frame_stride=1 at 10fps → adjacent frames overlap well at moderate speed
+  # -----------------------------------------------------------------------
+  - name: kitti_depth
+    split: val_selection_cropped
+    num_frames: 100
+    frame_stride: 1
+    max_candidate_frames: 200
+    tasks: [depth]
+
+  # -----------------------------------------------------------------------
+  # KITTI Odometry — 11 sequences at ~10fps, 1000–4500+ frames each
+  # frame_stride=2 → 5fps effective, max_candidate=300 → ~600 raw frames
+  # num_frames=120 uniform → covers the full sequence with good overlap
+  # -----------------------------------------------------------------------
+  - name: kitti_odometry
+    num_frames: 120
+    frame_stride: 2
+    max_candidate_frames: 300
+    tasks: [pose]
+
+  # -----------------------------------------------------------------------
+  # Neural-RGBD — indoor, moderate frame rate
+  # frame_stride=1, use first 150 frames for overlap
+  # -----------------------------------------------------------------------
+  - name: neural_rgbd
+    num_frames: 100
+    frame_stride: 1
+    max_candidate_frames: 180
+    tasks: [depth, pose]
+
+  # -----------------------------------------------------------------------
+  # Spring — scene flow benchmark, ~100 frames per scene
+  # Use all frames (tightly spaced)
+  # -----------------------------------------------------------------------
+  - name: spring
+    split: train
+    num_frames: null
+    frame_stride: 1
+    tasks: [depth, pose]
+
+  # -----------------------------------------------------------------------
+  # Virtual KITTI — synthetic driving, ~300-800 frames per sequence
+  # frame_stride=2 gives ~150-400 candidates; sample 120 uniform
+  # -----------------------------------------------------------------------
+  - name: virtual_kitti
+    num_frames: 120
+    frame_stride: 2
+    max_candidate_frames: 300
+    tasks: [depth, pose]
+
+  # -----------------------------------------------------------------------
+  # CO3Dv2 — object-centric turntable, variable frames (~50-200)
+  # Use all frames (tight spacing, full overlap)
+  # -----------------------------------------------------------------------
+  - name: co3dv2
+    num_frames: null
+    frame_stride: 1
+    tasks: [depth, pose]

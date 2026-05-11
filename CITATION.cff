@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "If you use this VGGT TTA baseline, please cite this repository and the official VGGT work."
+title: "Reconstruction_TTA: VGGT Test-Time Adaptation Baseline"
+version: 0.1.0
+date-released: 2026-05-11
+authors:
+  - family-names: "Reconstruction TTA Contributors"
+

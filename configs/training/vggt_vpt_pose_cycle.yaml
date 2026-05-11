@@ -1,0 +1,36 @@
+# VGGT + VPT with Pose Cycle Consistency
+# Enforces that composing relative transforms around 3-frame cycles yields identity.
+# Simple geometric prior — no external models needed.
+# See: vggt_tta_self_supervised_losses.md, standard SLAM loop-closure constraint
+
+checkpoint: /wly/ckpt/vggt/model.pt
+run_name: vggt_vpt_pose_cycle
+output_root: outputs
+device: cuda
+overwrite: false
+seed: 47
+n_steps: 30
+opt_window_size: 10
+save_pred_cache: true
+
+data:
+  name: 7scenes
+  root: /wly/data/7-scenes
+  num_frames: 100
+  sampling_strategy: uniform
+  max_candidate_frames: 300
+
+adapter:
+  type: vpt
+  lr: 0.0002
+  vpt_token_len: 16
+  vpt_init_path: assets/vpt_init_tokens/vggt_vpt-16.pt
+
+objectives:
+  names: [pose_cycle]
+  weights:
+    pose_cycle: 1.0
+  pose_cycle:
+    max_triplets: 20
+    lambda_trans: 1.0
+    sample_stride: 1
