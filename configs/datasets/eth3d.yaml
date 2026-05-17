@@ -1,0 +1,7 @@
+name: eth3d
+root: /wly/data/ETH3D
+num_frames: 16
+sampling_strategy: uniform
+max_candidate_frames: 120
+image_width: 518
+

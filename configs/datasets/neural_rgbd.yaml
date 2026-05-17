@@ -1,0 +1,7 @@
+name: neural_rgbd
+root: /wly/data/Neural-RGBD
+num_frames: 32
+sampling_strategy: uniform
+max_candidate_frames: 300
+image_width: 518
+

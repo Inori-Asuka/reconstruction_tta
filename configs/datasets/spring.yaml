@@ -1,0 +1,8 @@
+name: spring
+root: /wly/data/Spring
+split: train
+max_sequences: 2
+num_frames: 16
+sampling_strategy: uniform
+max_candidate_frames: 96
+image_width: 960

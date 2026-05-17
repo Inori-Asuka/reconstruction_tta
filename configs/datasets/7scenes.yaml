@@ -1,0 +1,6 @@
+name: 7scenes
+root: /wly/data/7-scenes
+num_frames: 100
+sampling_strategy: uniform
+max_candidate_frames: 300
+

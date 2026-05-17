@@ -1,0 +1,199 @@
+# Round14 smoke/diagnostic probe for pseudo-BA distillation plus step-wise safe update.
+
+checkpoint: /wly/Proj/Reconstruction_TTA/checkpoint/model.pt
+output_root: outputs/round14_ba_distill_safe
+seed: 59
+n_steps: 40
+opt_window_size: 8
+step_metric: pose_ate_absrel
+step_metric_interval: 10
+selection_metric: heldout_selfsup
+selection_interval: 5
+selection_window_size: 8
+selection_min_step: 10
+selection_window_offset: 100000
+selection_include_regularization: true
+save_pred_cache: false
+
+safe_update:
+  enabled: true
+  metric: heldout_total
+  min_improvement: 0.0
+  max_track_residual_increase: 0.02
+  max_match_residual_increase: 0.02
+  rollback_on_nan: true
+  rollback_on_inf: true
+  keep_best_state: true
+
+track_cache:
+  enabled: true
+  root: outputs/cache/vggt_tracks
+  max_query_points: 384
+  query_frame_count: 4
+  max_width: 640
+  visibility_threshold: 0.5
+  confidence_threshold: 0.2
+  build_static_mask: true
+  static_mask_radius: 14
+  static_mask_quantile: 0.78
+  static_mask_min_residual_px: 1.5
+  static_mask_from_geometry: true
+  static_mask_geometry_quantile: 0.78
+  static_mask_geometry_min_px: 4.0
+  geometry_filter: true
+  geometry_filter_offsets: [1, 2, 4]
+  geometry_filter_quantile: 0.7
+  geometry_filter_max_px: 12.0
+
+match_cache:
+  enabled: true
+  root: outputs/cache/sift_matches
+  edge_offsets: [1, 2]
+  max_features: 4096
+  max_matches_per_pair: 1000
+  ratio: 0.75
+  min_inliers: 30
+  max_width: 640
+
+adapters:
+  - id: agg_lora_capa
+    type: lora
+    lora_rank: 4
+    lora_alpha: 8.0
+    lora_target_modules: [qkv]
+    lora_layers: [4, 11, 17, 23]
+    lora_layers_pattern: [frame_blocks, global_blocks]
+    gradient_clip_norm: 1.0
+    weight_decay: 0.0001
+  - id: dino_lora24_capa
+    type: lora
+    lora_rank: 4
+    lora_alpha: 8.0
+    lora_target_modules: [qkv]
+    lora_layers: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+    lora_layers_pattern: blocks
+    gradient_clip_norm: 0.5
+    weight_decay: 0.0001
+
+losses:
+  - id: ba_distill_safe
+    objectives:
+      names: [ba_distill, track_reprojection, teacher_feature_metric, regularization]
+      weights:
+        ba_distill: 1.0
+        track_reprojection: 0.2
+        teacher_feature_metric: 0.05
+        regularization: 0.01
+      ba_distill:
+        edge_offsets: [1, 2]
+        bidirectional: false
+        lambda_reproj: 1.0
+        lambda_pose: 0.05
+        lambda_point: 0.1
+        lambda_scale: 0.01
+        huber_delta: 3.0
+        residual_trim_quantile: 0.7
+        min_factors: 80
+        min_depth: 0.0001
+        max_reproj_px: 5.0
+        use_tracks: true
+        use_matches: true
+        use_static_mask: true
+        use_frozen_residual_filter: true
+        max_frozen_reproj_px: 5.0
+      track_reprojection:
+        edge_offsets: [1, 2]
+        bidirectional: false
+        huber_delta: 2.0
+        min_depth: 0.0001
+        max_reproj_px: 5.0
+        residual_quantile: 0.7
+      teacher_feature_metric:
+        feature_key: dino_features_schw
+        edge_offsets: [1]
+        bidirectional: false
+        huber_delta: 0.25
+        normalize_features: true
+        use_confidence_weight: true
+        confidence_power: 1.2
+        residual_quantile: 0.7
+        min_depth: 0.0001
+
+groups:
+  - id: eth3d_ba_smoke
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [ba_distill_safe]
+    lr:
+      agg_lora_capa: 0.00010
+      dino_lora24_capa: 0.000025
+    data:
+      name: eth3d
+      root: /wly/data/ETH3D
+      sequence_ids: [meadow]
+      num_frames: 120
+      frame_stride: 1
+      sampling_strategy: uniform
+      max_candidate_frames: 120
+      image_width: 518
+
+  - id: dtu_ba_smoke
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [ba_distill_safe]
+    lr:
+      agg_lora_capa: 0.00024
+      dino_lora24_capa: 0.000030
+    data:
+      name: dtu
+      root: /wly/data/DTU
+      sequence_ids: [scan12]
+      num_frames: 120
+      frame_stride: 1
+      sampling_strategy: uniform
+      max_candidate_frames: 120
+      image_width: 518
+
+  - id: scannet_ba_smoke
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [ba_distill_safe]
+    lr:
+      agg_lora_capa: 0.00005
+      dino_lora24_capa: 0.000012
+    data:
+      name: scannet
+      root: /wly/data/ScanNet/scans_test
+      sequence_ids: [scene0780_00]
+      num_frames: 120
+      frame_stride: 3
+      sampling_strategy: uniform
+      max_candidate_frames: 150
+
+  - id: vkitti_ba_smoke
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [ba_distill_safe]
+    lr:
+      agg_lora_capa: 0.00005
+      dino_lora24_capa: 0.000012
+    track_cache:
+      static_mask_radius: 18
+      static_mask_quantile: 0.70
+      static_mask_min_residual_px: 1.2
+      static_mask_geometry_quantile: 0.70
+      static_mask_geometry_min_px: 3.0
+      geometry_filter_quantile: 0.62
+      geometry_filter_max_px: 10.0
+    data:
+      name: virtual_kitti
+      root: /wly/data/Virtual_KITTI
+      sequence_ids: [0006/clone]
+      num_frames: 120
+      frame_stride: 2
+      sampling_strategy: uniform
+      max_candidate_frames: 150

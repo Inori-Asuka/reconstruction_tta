@@ -1,0 +1,351 @@
+# Current all-dataset probe with the late-select track loss.
+#
+# Policy:
+# - Keep one self-supervised loss across all datasets.
+# - Allow dataset-level optimizer/mask hyperparameters for stability.
+# - Use worst-5 baseline sequences per dataset; datasets with fewer than five
+#   eligible sequences use all available sequences.
+# - Export only states selected at/after step 50 to avoid early accidental wins.
+
+checkpoint: /wly/Proj/Reconstruction_TTA/checkpoint/model.pt
+output_root: outputs/track_late_select_probe
+seed: 53
+n_steps: 80
+opt_window_size: 8
+step_metric: pose_ate_absrel
+step_metric_interval: 10
+selection_metric: heldout_selfsup
+selection_interval: 5
+selection_window_size: 8
+selection_min_step: 50
+selection_window_offset: 100000
+selection_include_regularization: true
+save_pred_cache: false
+
+track_cache:
+  enabled: true
+  root: outputs/cache/vggt_tracks
+  max_query_points: 384
+  query_frame_count: 4
+  max_width: 640
+  visibility_threshold: 0.5
+  confidence_threshold: 0.2
+  build_static_mask: true
+  static_mask_radius: 14
+  static_mask_quantile: 0.78
+  static_mask_min_residual_px: 1.5
+  static_mask_from_geometry: true
+  static_mask_geometry_quantile: 0.78
+  static_mask_geometry_min_px: 4.0
+  geometry_filter: true
+  geometry_filter_offsets: [1, 2, 4]
+  geometry_filter_quantile: 0.7
+  geometry_filter_max_px: 12.0
+
+match_cache:
+  enabled: true
+  root: outputs/cache/sift_matches
+  edge_offsets: [1, 2]
+  max_features: 4096
+  max_matches_per_pair: 512
+  ratio: 0.75
+  min_inliers: 32
+  max_width: 640
+
+adapters:
+  - id: agg_lora_capa
+    type: lora
+    lora_rank: 4
+    lora_alpha: 8.0
+    lora_target_modules: [qkv]
+    lora_layers: [4, 11, 17, 23]
+    lora_layers_pattern: [frame_blocks, global_blocks]
+    gradient_clip_norm: 1.0
+    weight_decay: 0.0
+  - id: dino_lora24_capa
+    type: lora
+    lora_rank: 4
+    lora_alpha: 8.0
+    lora_target_modules: [qkv]
+    lora_layers: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+    lora_layers_pattern: blocks
+    gradient_clip_norm: 0.5
+    weight_decay: 0.0
+
+losses:
+  - id: track_late_select
+    objectives:
+      names: [track_reprojection, match_reprojection, teacher_feature_metric, full_partial, consensus_consistency, regularization]
+      weights:
+        track_reprojection: 0.018
+        match_reprojection: 0.0025
+        teacher_feature_metric: 0.12
+        full_partial: 0.5
+        consensus_consistency: 0.15
+        regularization: 0.0025
+      track_reprojection:
+        edge_offsets: [1, 2, 4]
+        bidirectional: false
+        huber_delta: 2.0
+        min_depth: 0.0001
+        max_reproj_px: 20.0
+        residual_quantile: 0.65
+      match_reprojection:
+        huber_delta: 2.0
+        min_depth: 0.0001
+        max_reproj_px: 12.0
+      teacher_feature_metric:
+        feature_key: dino_features_schw
+        edge_offsets: [1]
+        bidirectional: false
+        huber_delta: 0.25
+        normalize_features: true
+        use_confidence_weight: true
+        confidence_power: 1.2
+        residual_quantile: 0.7
+        min_depth: 0.0001
+      full_partial:
+        partial_ratio: 0.5
+        lambda_pose: 0.15
+      consensus_consistency:
+        overlap_ratio: 0.5
+        subset_ratio: 0.7
+        lambda_pose: 0.05
+        confidence_power: 1.2
+        agreement_quantile: 0.65
+        min_depth: 0.0001
+
+groups:
+  - id: 7scenes_track
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [track_late_select]
+    lr:
+      agg_lora_capa: 0.00006
+      dino_lora24_capa: 0.000015
+    data:
+      name: 7scenes
+      root: /wly/data/7-scenes
+      sequence_ids:
+        - office/seq-07
+        - pumpkin/seq-01
+        - office/seq-09
+        - redkitchen/seq-06
+        - pumpkin/seq-07
+      num_frames: 120
+      frame_stride: 3
+      sampling_strategy: uniform
+      max_candidate_frames: 150
+
+  - id: co3dv2_track
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [track_late_select]
+    lr:
+      agg_lora_capa: 0.00010
+      dino_lora24_capa: 0.000025
+    data:
+      name: co3dv2
+      root: /wly/data/Co3Dv2
+      scenes: [cake]
+      sequence_ids:
+        - "403_53094_103680"
+        - "398_50652_99410"
+        - "398_50649_99405"
+        - "392_47743_94810"
+        - "391_46875_93331"
+      num_frames: 120
+      frame_stride: 1
+      sampling_strategy: uniform
+      max_candidate_frames: 120
+      image_width: 518
+
+  - id: dtu_track
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [track_late_select]
+    lr:
+      agg_lora_capa: 0.00032
+      dino_lora24_capa: 0.000035
+    data:
+      name: dtu
+      root: /wly/data/DTU
+      sequence_ids: [scan12, scan77, scan13, scan11, scan48]
+      num_frames: 120
+      frame_stride: 1
+      sampling_strategy: uniform
+      max_candidate_frames: 120
+      image_width: 518
+
+  - id: eth3d_track
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [track_late_select]
+    lr:
+      agg_lora_capa: 0.00014
+      dino_lora24_capa: 0.000035
+    data:
+      name: eth3d
+      root: /wly/data/ETH3D
+      sequence_ids: [meadow, facade, courtyard, delivery_area, relief]
+      num_frames: 120
+      frame_stride: 1
+      sampling_strategy: uniform
+      max_candidate_frames: 120
+      image_width: 518
+
+  - id: kitti_depth_track
+    metric_focus: depth.AbsRel
+    eval_tasks: [depth]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [track_late_select]
+    lr:
+      agg_lora_capa: 0.000055
+      dino_lora24_capa: 0.000015
+    track_cache:
+      static_mask_radius: 18
+      static_mask_quantile: 0.70
+      static_mask_min_residual_px: 1.2
+      static_mask_geometry_quantile: 0.70
+      static_mask_geometry_min_px: 3.0
+      geometry_filter_quantile: 0.62
+      geometry_filter_max_px: 10.0
+    data:
+      name: kitti_depth
+      root: /wly/data/kitti
+      split: val_selection_cropped
+      sequence_ids:
+        - 2011_10_03_drive_0047_sync/image_03
+        - 2011_10_03_drive_0047_sync/image_02
+        - 2011_09_26_drive_0036_sync/image_03
+        - 2011_09_26_drive_0036_sync/image_02
+      num_frames: 120
+      frame_stride: 1
+      sampling_strategy: uniform
+      max_candidate_frames: 120
+
+  - id: kitti_odometry_track
+    metric_focus: pose.ATE
+    eval_tasks: [pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [track_late_select]
+    lr:
+      agg_lora_capa: 0.00005
+      dino_lora24_capa: 0.000012
+    track_cache:
+      static_mask_radius: 18
+      static_mask_quantile: 0.70
+      static_mask_min_residual_px: 1.2
+      static_mask_geometry_quantile: 0.70
+      static_mask_geometry_min_px: 3.0
+      geometry_filter_quantile: 0.62
+      geometry_filter_max_px: 10.0
+    data:
+      name: kitti_odometry
+      root: /wly/data/KITTI/odometry
+      sequence_ids: ["10", "09"]
+      num_frames: 120
+      frame_stride: 2
+      sampling_strategy: uniform
+      max_candidate_frames: 150
+
+  - id: neural_rgbd_track
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [track_late_select]
+    lr:
+      agg_lora_capa: 0.00006
+      dino_lora24_capa: 0.000015
+    data:
+      name: neural_rgbd
+      root: /wly/data/Neural-RGBD
+      sequence_ids: [green_room, complete_kitchen, kitchen, morning_apartment, whiteroom]
+      num_frames: 120
+      frame_stride: 3
+      sampling_strategy: uniform
+      max_candidate_frames: 150
+      image_width: 518
+
+  - id: scannet_track
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [track_late_select]
+    lr:
+      agg_lora_capa: 0.00005
+      dino_lora24_capa: 0.000012
+    data:
+      name: scannet
+      root: /wly/data/ScanNet/scans_test
+      sequence_ids:
+        - scene0780_00
+        - scene0722_00
+        - scene0798_00
+        - scene0717_00
+        - scene0747_00
+      num_frames: 120
+      frame_stride: 3
+      sampling_strategy: uniform
+      max_candidate_frames: 150
+
+  - id: spring_track
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [track_late_select]
+    lr:
+      agg_lora_capa: 0.00008
+      dino_lora24_capa: 0.00003
+    track_cache:
+      static_mask_radius: 20
+      static_mask_quantile: 0.65
+      static_mask_min_residual_px: 1.0
+      static_mask_geometry_quantile: 0.65
+      static_mask_geometry_min_px: 2.5
+      geometry_filter_quantile: 0.60
+      geometry_filter_max_px: 9.0
+    data:
+      name: spring
+      root: /wly/data/Spring
+      split: train
+      sequence_ids: ["0030", "0032", "0001", "0026", "0010"]
+      num_frames: 120
+      frame_stride: 1
+      sampling_strategy: uniform
+      max_candidate_frames: 150
+      image_width: 518
+
+  - id: virtual_kitti_track
+    metric_focus: pose.ATE
+    eval_tasks: [depth, pose]
+    adapters: [agg_lora_capa, dino_lora24_capa]
+    losses: [track_late_select]
+    lr:
+      agg_lora_capa: 0.00005
+      dino_lora24_capa: 0.000012
+    track_cache:
+      static_mask_radius: 18
+      static_mask_quantile: 0.70
+      static_mask_min_residual_px: 1.2
+      static_mask_geometry_quantile: 0.70
+      static_mask_geometry_min_px: 3.0
+      geometry_filter_quantile: 0.62
+      geometry_filter_max_px: 10.0
+    data:
+      name: virtual_kitti
+      root: /wly/data/Virtual_KITTI
+      sequence_ids:
+        - 0018/clone
+        - 0001/clone
+        - 0020/clone
+        - 0002/clone
+        - 0006/clone
+      num_frames: 120
+      frame_stride: 2
+      sampling_strategy: uniform
+      max_candidate_frames: 150

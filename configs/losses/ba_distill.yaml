@@ -1,0 +1,40 @@
+names: [ba_distill, track_reprojection, teacher_feature_metric, regularization]
+weights:
+  ba_distill: 1.0
+  track_reprojection: 0.2
+  teacher_feature_metric: 0.05
+  regularization: 0.01
+ba_distill:
+  edge_offsets: [1, 2]
+  bidirectional: false
+  lambda_reproj: 1.0
+  lambda_pose: 0.05
+  lambda_point: 0.1
+  lambda_scale: 0.01
+  huber_delta: 3.0
+  residual_trim_quantile: 0.7
+  min_factors: 100
+  min_depth: 0.0001
+  max_reproj_px: 5.0
+  use_tracks: true
+  use_matches: true
+  use_static_mask: true
+  use_frozen_residual_filter: true
+  max_frozen_reproj_px: 5.0
+track_reprojection:
+  edge_offsets: [1, 2]
+  bidirectional: false
+  huber_delta: 2.0
+  min_depth: 0.0001
+  max_reproj_px: 5.0
+  residual_quantile: 0.7
+teacher_feature_metric:
+  feature_key: dino_features_schw
+  edge_offsets: [1]
+  bidirectional: false
+  huber_delta: 0.25
+  normalize_features: true
+  use_confidence_weight: true
+  confidence_power: 1.2
+  residual_quantile: 0.7
+  min_depth: 0.0001
