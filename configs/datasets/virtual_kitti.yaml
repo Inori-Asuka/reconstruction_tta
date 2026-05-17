@@ -1,6 +1,0 @@
-name: virtual_kitti
-root: /wly/data/Virtual_KITTI
-num_frames: 100
-sampling_strategy: uniform
-max_candidate_frames: 300
-

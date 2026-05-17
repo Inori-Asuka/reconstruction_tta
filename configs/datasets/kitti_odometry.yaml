@@ -1,6 +1,0 @@
-name: kitti_odometry
-root: /wly/data/KITTI/odometry
-num_frames: 100
-sampling_strategy: uniform
-max_candidate_frames: 300
-

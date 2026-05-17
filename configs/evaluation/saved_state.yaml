@@ -1,4 +1,0 @@
-tasks: [depth, pose, reconstruction]
-save_pred: false
-overwrite: true
-

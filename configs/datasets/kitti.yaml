@@ -1,6 +1,0 @@
-name: kitti
-root: /wly/data/kitti
-split: val_selection_cropped
-num_frames: 16
-sampling_strategy: uniform
-max_candidate_frames: 120
