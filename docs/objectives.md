@@ -12,6 +12,16 @@ detailed motivation and theoretical background.
 
 ## Implemented Objectives
 
+### 0. Pseudo-BA Distillation (`ba_distill`)
+
+Uses frozen VGGT geometry as a stop-gradient pseudo target, filters sparse
+match/track factors by static masks and frozen-geometry reprojection residual,
+then optimizes the adapted model with robust sparse reprojection plus conservative
+pose/depth/scale priors.  This is the current next-stage geometry anchor; it
+does not depend on an external BA solver.
+
+---
+
 ### 1. Photometric Reprojection (`photometric`)
 
 **Reference:** Monodepth2 (Godard et al., ICCV 2019)
@@ -97,6 +107,12 @@ to be present in the `SequenceSample`.
 
 **Pros:** Strong geometric supervision, constraints depth + pose jointly.
 **Cons:** Requires external tracker, needs static-scene filtering.
+
+Round9 adds an important practical variant for this repo: use the VGGT
+checkpoint's own `track_head` to precompute tracks once per sequence, then
+apply frozen-geometry filtering and residual trimming before the TTA loop.
+This is much stronger than plain pairwise match reprojection, but it can be
+unstable on highly dynamic scenes without a good static mask.
 
 ---
 
@@ -200,6 +216,45 @@ L = Σ stable(p) · |log D_student(p) - consensus(log D_frozen^A, log D_frozen^B
 
 **Pros:** No external model, lower drift than plain self-training.
 **Cons:** Extra forward passes per TTA step.
+
+---
+
+### 9. Frozen-Teacher Feature Reprojection (`teacher_feature_metric`)
+
+Uses frozen VGGT features as a fixed correspondence field, then optimizes the
+adapted model's depth/pose/intrinsics so that source-view features reproject
+onto reference-view features.  This avoids the loophole in plain
+`feature_metric`, where the adapter can partially move the feature space itself.
+
+```
+L = Σ stable(p) · Huber(
+    F_teacher_ref(p) - F_teacher_src(π(K_src T_src^-1 T_ref D_student(p) K_ref^-1 p))
+)
+```
+
+`feature_key` selects the frozen feature source:
+
+| Value | Meaning |
+|---|---|
+| `features_s2chw` | final VGGT aggregator patch features |
+| `dino_features_schw` | frozen DINO patch-embed features |
+
+**Config keys:**
+| Key | Default | Description |
+|---|---|---|
+| `feature_key` | `features_s2chw` | Teacher feature tensor to use |
+| `edge_offsets` | `[1]` | Frame-gap sizes |
+| `bidirectional` | `false` | Evaluate both directions |
+| `huber_delta` | `0.25` | Huber delta in feature-distance space |
+| `normalize_features` | `true` | L2-normalize channels before comparison |
+| `use_confidence_weight` | `true` | Weight by frozen VGGT depth confidence |
+| `confidence_power` | `1.0` | Confidence exponent |
+| `residual_quantile` | `0.8` | Keep lowest-residual valid pixels |
+| `min_depth` | `1e-4` | Minimum valid depth |
+
+Round6 adds an especially important variant: freeze DINO, inject LoRA only into
+VGGT aggregator `frame_blocks/global_blocks` layers `[4, 11, 17, 23]`, and use
+`feature_key: dino_features_schw` for the reprojection signal.
 
 ---
 

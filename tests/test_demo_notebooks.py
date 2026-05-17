@@ -35,7 +35,7 @@ def test_demo_notebooks_parse_and_bootstrap(name: str) -> None:
     if isinstance(first_code_cell, list):
         first_code_cell = "".join(first_code_cell)
     assert "REPO_ROOT" in first_code_cell
-    assert "recon_tta.datasets" in first_code_cell
+    assert "recon_tta.data" in first_code_cell
     assert "from recon_tta.models import VGGTPeftWrapper" in raw
 
 
@@ -44,8 +44,8 @@ def test_demo_notebooks_do_not_include_copy() -> None:
 
 
 def test_recon_tta_smoke_imports() -> None:
-    from recon_tta.datasets import build_dataset, normalize_dataset_name
-    from recon_tta.datasets.sampling import select_frame_indices
+    from recon_tta.data import build_dataset, normalize_dataset_name
+    from recon_tta.data.sampling import select_frame_indices
     from recon_tta.evaluation.depth import compute_depth_metrics, sequence_disparity_scale_shift_align
     from recon_tta.evaluation.pose import estimate_similarity
     from recon_tta.models import VGGTPeftWrapper

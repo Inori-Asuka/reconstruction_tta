@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from recon_tta.datasets.sample import depth_sequence_to_world_points
+from recon_tta.data.sample import depth_sequence_to_world_points
 from recon_tta.evaluation.pose import estimate_similarity
 
 
@@ -50,4 +50,3 @@ def depth_prediction_to_world_points(prediction: dict[str, np.ndarray]) -> np.nd
         prediction["intrinsics_n33"],
         prediction["c2w_n44"],
     )
-

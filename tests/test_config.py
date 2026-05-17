@@ -50,3 +50,28 @@ adapter:
     assert cfg.adapter.type == "lora"
     assert cfg.adapter.lora_layers == (4, 11, 17, 23)
     assert cfg.adapter.lora_layers_pattern == ("frame_blocks",)
+
+
+def test_load_selection_config(tmp_path: Path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        """
+checkpoint: /tmp/vggt.pt
+selection_metric: heldout_selfsup
+selection_interval: 5
+selection_window_size: 8
+selection_min_step: 50
+selection_include_regularization: true
+data:
+  name: 7scenes
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(config_path)
+    assert cfg.selection_metric == "heldout_selfsup"
+    assert cfg.selection_interval == 5
+    assert cfg.selection_window_size == 8
+    assert cfg.selection_min_step == 50
+    assert cfg.selection_include_regularization is True

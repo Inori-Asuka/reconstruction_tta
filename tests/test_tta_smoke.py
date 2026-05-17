@@ -1,11 +1,12 @@
 from pathlib import Path
+import json
 
 import numpy as np
 import torch
 import torch.nn as nn
 
 from recon_tta.config import AdapterConfig, DataConfig, ObjectiveConfig, TTAConfig
-from recon_tta.datasets.sample import SequenceSample, depth_sequence_to_world_points, invert_se3
+from recon_tta.data.sample import SequenceSample, depth_sequence_to_world_points, invert_se3
 from recon_tta.evaluation.saved_state import run_saved_state_evaluation
 from recon_tta.training.trainer import run_tta
 
@@ -73,7 +74,7 @@ class DummyWrapper:
     def load_peft_state(self, state):
         self.model.translation.data.copy_(state["translation"].to(dtype=self.model.translation.dtype))
 
-    def forward_depth_pose(self, rgb_n3hw, *, use_adapters=True):
+    def forward_depth_pose(self, rgb_n3hw, *, use_adapters=True, return_features=False):
         n, _c, h, w = rgb_n3hw.shape
         depth = torch.ones(n, h, w) * 2.0
         conf = torch.ones(n, h, w)
@@ -123,3 +124,62 @@ def test_tta_and_saved_eval_smoke(tmp_path: Path):
     )
     assert set(results) == {"depth", "pose", "reconstruction"}
     assert (tmp_path / "eval" / "depth" / "manifest" / "vpt" / "smoke" / "summary.json").exists()
+
+
+def test_tta_selection_writes_best_state(tmp_path: Path):
+    sample = make_sample()
+    config = make_config(tmp_path)
+    config.run_name = "selection"
+    config.n_steps = 3
+    config.selection_metric = "heldout_selfsup"
+    config.selection_interval = 1
+    config.save_pred_cache = False
+    summary = run_tta(config, dataset=[sample], wrapper=DummyWrapper())
+    run_root = tmp_path / "adapt" / "manifest" / "vpt" / "selection"
+    seq_dir = run_root / "dummy__seq"
+    assert summary["num_sequences"] == 1
+    assert (seq_dir / "selection.json").exists()
+    assert (seq_dir / "peft_state.pt").exists()
+    rows = (seq_dir / "adapt_metrics.jsonl").read_text().splitlines()
+    assert any('"selection_score"' in row for row in rows)
+
+
+def test_tta_selection_respects_min_step(tmp_path: Path):
+    sample = make_sample()
+    config = make_config(tmp_path)
+    config.run_name = "selection_min_step"
+    config.n_steps = 4
+    config.selection_metric = "heldout_selfsup"
+    config.selection_interval = 1
+    config.selection_min_step = 2
+    config.save_pred_cache = False
+    run_tta(config, dataset=[sample], wrapper=DummyWrapper())
+    selection_path = tmp_path / "adapt" / "manifest" / "vpt" / "selection_min_step" / "dummy__seq" / "selection.json"
+    selection = json.loads(selection_path.read_text())
+    assert selection["best_step"] >= 2
+
+
+def test_tta_safe_update_logs_accept_or_rollback(tmp_path: Path):
+    sample = make_sample()
+    config = make_config(tmp_path)
+    config.run_name = "safe_update"
+    config.n_steps = 2
+    config.selection_metric = "none"
+    config.safe_update.enabled = True
+    config.safe_update.keep_best_state = True
+    config.save_pred_cache = False
+    run_tta(config, dataset=[sample], wrapper=DummyWrapper())
+    rows = [
+        json.loads(line)
+        for line in (
+            tmp_path
+            / "adapt"
+            / "manifest"
+            / "vpt"
+            / "safe_update"
+            / "dummy__seq"
+            / "adapt_metrics.jsonl"
+        ).read_text().splitlines()
+    ]
+    assert any("safe_update_accepted" in row for row in rows)
+    assert any("safe_accept_ratio" in row for row in rows)

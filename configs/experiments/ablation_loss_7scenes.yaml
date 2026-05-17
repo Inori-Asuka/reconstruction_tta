@@ -1,3 +1,0 @@
-base_config: configs/training/vggt_vpt_photometric.yaml
-notes: "Run separate configs for photometric and full_partial; this file documents the ablation family."
-

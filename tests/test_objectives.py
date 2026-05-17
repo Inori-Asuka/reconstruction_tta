@@ -1,10 +1,12 @@
 import torch
 
 from recon_tta.training.loss.consensus_consistency import compute_consensus_consistency_loss
+from recon_tta.training.loss.ba_distill import compute_ba_distill_loss
 from recon_tta.training.loss.full_partial import compute_full_partial_loss
 from recon_tta.training.loss.photometric import compute_photometric_loss
 from recon_tta.training.loss.pointmap_consistency import compute_pointmap_consistency_loss
 from recon_tta.training.loss.regularization import compute_adapter_delta_l2
+from recon_tta.training.loss.teacher_feature_metric import compute_teacher_feature_metric_loss
 
 
 def _prediction(n=2, h=6, w=8):
@@ -97,3 +99,83 @@ def test_pointmap_consistency_uses_world_coordinates():
         sample_stride=1,
     )
     assert float(out["loss"]) < 1.0e-5
+
+
+def test_teacher_feature_metric_backpropagates_to_student_geometry():
+    n, h, w = 2, 14, 14
+    pred = _prediction(n=n, h=h, w=w)
+    feature = torch.zeros(n, 2, 2, 2)
+    feature[:, 0] = torch.tensor([[0.0, 1.0], [0.0, 1.0]])
+    feature[:, 1] = torch.tensor([[0.0, 0.0], [1.0, 1.0]])
+    teacher = {**pred, "features_s2chw": feature}
+    student = {key: value.clone() for key, value in pred.items()}
+    student["c2w_n44"].requires_grad_(True)
+    student["w2c_n44"].requires_grad_(True)
+    student["depth_nhw"].requires_grad_(True)
+    student["c2w_n44"].data[1, 0, 3] = 0.2
+    student["w2c_n44"].data[1, 0, 3] = -0.2
+    rgb = torch.zeros(n, 3, h, w)
+    out = compute_teacher_feature_metric_loss(
+        rgb,
+        teacher,
+        student,
+        residual_quantile=1.0,
+        use_confidence_weight=False,
+        feature_key="features_s2chw",
+    )
+    assert out["loss"].ndim == 0
+    out["loss"].backward()
+    assert student["depth_nhw"].grad is not None
+    assert float(student["depth_nhw"].grad.abs().sum()) > 0.0
+
+
+def test_ba_distill_uses_sparse_matches_and_backpropagates():
+    n, h, w = 2, 10, 12
+    teacher = _prediction(n=n, h=h, w=w)
+    student = {key: value.clone() for key, value in teacher.items()}
+    student["depth_nhw"].requires_grad_(True)
+    student["c2w_n44"].requires_grad_(True)
+    student["w2c_n44"].requires_grad_(True)
+    student["c2w_n44"].data[1, 0, 3] = 0.2
+    student["w2c_n44"].data[1, 0, 3] = -0.2
+    matches = [
+        {
+            "i": 0,
+            "j": 1,
+            "pts_i": torch.tensor([[4.0, 4.0], [6.0, 4.0], [5.0, 6.0]]),
+            "pts_j": torch.tensor([[4.0, 4.0], [6.0, 4.0], [5.0, 6.0]]),
+            "conf": torch.ones(3),
+        }
+    ]
+    out = compute_ba_distill_loss(
+        torch.zeros(n, 3, h, w),
+        teacher,
+        student,
+        matches=matches,
+        frame_indices=torch.arange(n),
+        min_factors=1,
+        use_tracks=False,
+        residual_trim_quantile=1.0,
+        use_frozen_residual_filter=True,
+        max_frozen_reproj_px=5.0,
+    )
+    assert out["loss"].ndim == 0
+    assert out["ba_num_factors"] > 0
+    out["loss"].backward()
+    assert student["depth_nhw"].grad is not None
+    assert float(student["depth_nhw"].grad.abs().sum()) > 0.0
+
+
+def test_ba_distill_no_factors_is_zero():
+    teacher = _prediction()
+    student = {key: value.clone() for key, value in teacher.items()}
+    out = compute_ba_distill_loss(
+        torch.zeros(2, 3, 6, 8),
+        teacher,
+        student,
+        matches=None,
+        tracks_uv=None,
+        min_factors=1,
+    )
+    assert float(out["loss"]) == 0.0
+    assert float(out["ba_target_available"]) == 0.0

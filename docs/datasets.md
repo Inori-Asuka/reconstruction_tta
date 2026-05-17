@@ -2,7 +2,7 @@
 
 All loaders return `SequenceSample`, a single protocol with RGB, depth,
 intrinsics, camera poses, and optional world point maps.  New datasets should
-either implement a concise loader under `recon_tta.datasets` or use the manifest
+either implement a concise loader under `recon_tta.data` or use the manifest
 format.
 
 ## Built-In Roots

@@ -14,6 +14,9 @@
 #
 #   # Only specific datasets:
 #   DATASETS="7scenes,kitti_odometry" bash scripts/run_frozen_baseline_2node.sh
+#
+#   # Save predictions as well as metrics:
+#   SAVE_PRED_FLAG="" bash scripts/run_frozen_baseline_2node.sh
 # ============================================================================
 
 set -euo pipefail
@@ -30,12 +33,13 @@ PROCS_PER_GPU="${PROCS_PER_GPU:-2}"
 TOTAL_WORKERS=$((2 * NUM_GPUS_PER_NODE * PROCS_PER_GPU))  # 32 by default
 
 REMOTE_SSH="${REMOTE_SSH:-root@172.29.157.187}"
-REMOTE_OUTPUT_ROOT="${REMOTE_OUTPUT_ROOT:-${PROJECT_ROOT}/${OUTPUT_ROOT}}"
 
-SAVE_PRED_FLAG="${SAVE_PRED_FLAG:-}"
 LOG_DIR="${LOG_DIR:-${OUTPUT_ROOT}/worker_logs}"
 
 DATASETS="${DATASETS:-}"
+
+# Metrics-only by default. Set SAVE_PRED_FLAG="" to save per-sequence preds.
+SAVE_PRED_FLAG="${SAVE_PRED_FLAG---no-save-pred}"
 
 SSH_OPTIONS=(
     -o BatchMode=yes
@@ -44,11 +48,58 @@ SSH_OPTIONS=(
     -o LogLevel=ERROR
 )
 
+absolute_path() {
+    local path="$1"
+    if [[ "${path}" = /* ]]; then
+        printf "%s" "${path}"
+    else
+        printf "%s/%s" "${PROJECT_ROOT}" "${path}"
+    fi
+}
+
+REMOTE_OUTPUT_ROOT="${REMOTE_OUTPUT_ROOT:-$(absolute_path "${OUTPUT_ROOT}")}"
+
 # --- Setup -------------------------------------------------------------------
 cd "${PROJECT_ROOT}"
 mkdir -p "${OUTPUT_ROOT}" "${LOG_DIR}"
 
-PYTHON_BIN="${PYTHON_BIN:-$(which python3 || echo python3)}"
+if [[ "${ACTIVATE_CONDA:-1}" == "1" ]]; then
+    if [[ -f "${CONDA_BASE:-/wly/miniconda3}/etc/profile.d/conda.sh" ]]; then
+        # shellcheck disable=SC1091
+        source "${CONDA_BASE:-/wly/miniconda3}/etc/profile.d/conda.sh"
+    elif command -v conda >/dev/null 2>&1; then
+        # shellcheck disable=SC1090
+        source "$(conda info --base)/etc/profile.d/conda.sh"
+    else
+        echo "WARN: conda not found; using current Python environment."
+    fi
+    if command -v conda >/dev/null 2>&1; then
+        conda activate "${CONDA_ENV}"
+    fi
+fi
+
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
+
+PYTHON_BIN="${PYTHON_BIN:-python}"
+
+if [[ ! -f "${CHECKPOINT}" ]]; then
+    echo "ERROR: checkpoint not found: ${CHECKPOINT}"
+    exit 1
+fi
+
+EXPECTED_CUDA_DEVICE_COUNT="${NUM_GPUS_PER_NODE}" "${PYTHON_BIN}" - <<'PY'
+import os
+import torch
+
+expected = int(os.environ["EXPECTED_CUDA_DEVICE_COUNT"])
+count = torch.cuda.device_count()
+print(f"[local preflight] python={os.sys.executable}")
+print(f"[local preflight] torch={torch.__version__} cuda={torch.version.cuda}")
+print(f"[local preflight] cuda_available={torch.cuda.is_available()} cuda_count={count}")
+if not torch.cuda.is_available() or count < expected:
+    raise SystemExit(f"expected at least {expected} CUDA devices, got {count}")
+PY
 
 echo "======================================================================"
 echo "FROZEN VGGT BASELINE — 2-NODE MULTI-GPU EVALUATION"
@@ -64,6 +115,7 @@ echo "  Total workers: ${TOTAL_WORKERS}"
 echo "  Remote host:   ${REMOTE_SSH}"
 echo "  Remote output: ${REMOTE_OUTPUT_ROOT}"
 echo "  Log dir:       ${LOG_DIR}"
+echo "  Save pred:     $([[ "${SAVE_PRED_FLAG}" == *"--no-save-pred"* ]] && echo "no" || echo "yes")"
 echo "======================================================================"
 
 echo ""
@@ -77,6 +129,27 @@ echo "  Remote connection OK"
 
 # Ensure remote output directories exist
 ssh "${SSH_OPTIONS[@]}" "${REMOTE_SSH}" "mkdir -p ${REMOTE_OUTPUT_ROOT} ${REMOTE_OUTPUT_ROOT}/worker_logs"
+
+REMOTE_PREFLIGHT="
+set -euo pipefail
+source /wly/miniconda3/etc/profile.d/conda.sh
+conda activate ${CONDA_ENV}
+cd ${PROJECT_ROOT}
+test -f ${CHECKPOINT}
+EXPECTED_CUDA_DEVICE_COUNT=${NUM_GPUS_PER_NODE} python - <<'PY'
+import os
+import torch
+
+expected = int(os.environ['EXPECTED_CUDA_DEVICE_COUNT'])
+count = torch.cuda.device_count()
+print(f'[remote preflight] python={os.sys.executable}')
+print(f'[remote preflight] torch={torch.__version__} cuda={torch.version.cuda}')
+print(f'[remote preflight] cuda_available={torch.cuda.is_available()} cuda_count={count}')
+if not torch.cuda.is_available() or count < expected:
+    raise SystemExit(f'expected at least {expected} CUDA devices, got {count}')
+PY
+"
+ssh "${SSH_OPTIONS[@]}" "${REMOTE_SSH}" "bash -lc $(printf '%q' "${REMOTE_PREFLIGHT}")"
 
 # --- Resolve dataset list ----------------------------------------------------
 if [[ -n "${DATASETS}" ]]; then
@@ -145,6 +218,8 @@ set -euo pipefail
 source /wly/miniconda3/etc/profile.d/conda.sh
 conda activate ${CONDA_ENV}
 cd ${PROJECT_ROOT}
+export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF}
+export OMP_NUM_THREADS=${OMP_NUM_THREADS}
 
 pids=()
 for ((w=${LOCAL_WORKERS}; w<${TOTAL_WORKERS}; w++)); do
@@ -201,10 +276,14 @@ echo \"REMOTE_DONE:\${failed}\"
 
     # Parse remote status from log
     REMOTE_STATUS=$(grep "REMOTE_DONE:" "${LOG_DIR}/${DATASET}_remote.log" 2>/dev/null || echo "REMOTE_DONE:unknown")
-    echo "  Remote status: ${REMOTE_STATUS#REMOTE_DONE:} failures"
+    REMOTE_FAILED="${REMOTE_STATUS#REMOTE_DONE:}"
+    if ! [[ "${REMOTE_FAILED}" =~ ^[0-9]+$ ]]; then
+        REMOTE_FAILED="${LOCAL_WORKERS}"
+    fi
+    echo "  Remote status: ${REMOTE_FAILED} failures"
 
     DS_ELAPSED=$((SECONDS - DS_START))
-    TOTAL_FAILED=$((LOCAL_FAILED + ${REMOTE_STATUS#REMOTE_DONE:}))
+    TOTAL_FAILED=$((LOCAL_FAILED + REMOTE_FAILED))
 
     if [[ ${TOTAL_FAILED} -eq 0 ]]; then
         echo "  [OK] ${DATASET} completed in ${DS_ELAPSED}s"

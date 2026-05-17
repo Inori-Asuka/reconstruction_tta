@@ -169,6 +169,7 @@ class VGGTPeftWrapper:
         *,
         use_adapters: bool,
         return_features: bool = False,
+        query_points: torch.Tensor | None = None,
     ) -> dict[str, Any]:
         """Run aggregator + heads.  When return_features=True, includes per-frame
         patch-token feature maps from the final aggregator layer (after all
@@ -180,21 +181,51 @@ class VGGTPeftWrapper:
         assert self.model is not None
         base = unwrap_peft_model(self.model)
         with adapters_disabled(self.model, self.adapter_type if not use_adapters else None):
+            captured: dict[str, Any] = {}
+            hook_handle = None
+            if return_features:
+                def _capture_patch_embed(_module, _inputs, output):
+                    patch_tokens = output["x_norm_patchtokens"] if isinstance(output, dict) else output
+                    captured["dino_patch_tokens"] = patch_tokens
+
+                hook_handle = base.aggregator.patch_embed.register_forward_hook(_capture_patch_embed)
             with self._autocast():
-                tokens_list, patch_start_idx = base.aggregator(images)
+                try:
+                    tokens_list, patch_start_idx = base.aggregator(images)
+                finally:
+                    if hook_handle is not None:
+                        hook_handle.remove()
 
             preds: dict[str, Any] = {}
 
             if return_features:
+                B_img, S_img = images.shape[:2]
+                H_patches = int(images.shape[-2] // 14)
+                W_patches = int(images.shape[-1] // 14)
+                dino_tokens = captured.get("dino_patch_tokens")
+                if dino_tokens is not None:
+                    if H_patches * W_patches != dino_tokens.shape[1]:
+                        N_patches = dino_tokens.shape[1]
+                        H_patches = W_patches = int(N_patches ** 0.5)
+                    preds["dino_features_schw"] = (
+                        dino_tokens
+                        .reshape(B_img * S_img, H_patches, W_patches, dino_tokens.shape[-1])
+                        .permute(0, 3, 1, 2)
+                        .contiguous()
+                    )
                 # Extract patch tokens from the final aggregator layer.
                 # tokens_list[-1]: [B, S, P, 2C] where P = 1(camera) + 4(register) + N_patches
                 final_tokens = tokens_list[-1]  # [B, S, P, 2C]
                 B, S = final_tokens.shape[:2]
                 C2 = final_tokens.shape[-1]
-                C = C2 // 2
                 patch_tokens = final_tokens[:, :, patch_start_idx:, :]  # [B, S, N_patches, 2C]
-                N_patches = patch_tokens.shape[2]
-                H_patches = W_patches = int(N_patches ** 0.5)
+                H_patches = int(images.shape[-2] // 14)
+                W_patches = int(images.shape[-1] // 14)
+                if H_patches * W_patches != patch_tokens.shape[2]:
+                    # Fall back to square layouts for any future VGGT variant whose
+                    # token layout does not match the processed image size.
+                    N_patches = patch_tokens.shape[2]
+                    H_patches = W_patches = int(N_patches ** 0.5)
                 # Reshape to spatial feature map: [B*S, 2C, H_patches, W_patches]
                 features = (
                     patch_tokens
@@ -221,6 +252,16 @@ class VGGTPeftWrapper:
                     preds["world_points"], preds["world_points_conf"] = base.point_head(
                         tokens_list, images=images, patch_start_idx=patch_start_idx
                     )
+                if getattr(base, "track_head", None) is not None and query_points is not None:
+                    track_list, vis, conf = base.track_head(
+                        tokens_list,
+                        images=images,
+                        patch_start_idx=patch_start_idx,
+                        query_points=query_points,
+                    )
+                    preds["track"] = track_list[-1]
+                    preds["track_vis"] = vis
+                    preds["track_conf"] = conf
             return preds
 
     def forward_depth_pose(
@@ -265,4 +306,93 @@ class VGGTPeftWrapper:
             # Features live in VGGT's processed resolution (e.g. 37x37).
             # Return them as-is; the loss function handles resizing as needed.
             output["features_s2chw"] = preds["features_s2chw"]
+        if return_features and "dino_features_schw" in preds:
+            output["dino_features_schw"] = preds["dino_features_schw"]
         return output
+
+    def forward_tracks(
+        self,
+        rgb_n3hw: torch.Tensor,
+        query_points_n2: torch.Tensor,
+        *,
+        query_frame_index: int = 0,
+        use_adapters: bool = False,
+        visibility_threshold: float = 0.5,
+        confidence_threshold: float = 0.2,
+    ) -> dict[str, torch.Tensor]:
+        """Track query points with VGGT's built-in track head.
+
+        ``query_points_n2`` are in the original input image coordinate system
+        for ``query_frame_index``.  Returned tracks are also mapped back to the
+        original input image coordinate system with shape [T, S, 2].
+        """
+        self.load()
+        assert self.device is not None
+        rgb = rgb_n3hw.to(device=self.device, dtype=torch.float32)
+        rgb = rgb / 255.0 if torch.max(rgb) > 1.5 else rgb
+        processed, meta = prepare_images(rgb)
+        n_frames = processed.shape[0]
+        if not (0 <= int(query_frame_index) < n_frames):
+            raise IndexError(f"query_frame_index={query_frame_index} outside 0..{n_frames - 1}")
+
+        query = query_points_n2.to(device=self.device, dtype=torch.float32).clone()
+        sx, sy = meta.scale_xy
+        query[:, 0] = query[:, 0] * float(sx) - float(meta.crop_left)
+        query[:, 1] = query[:, 1] * float(sy) - float(meta.crop_top)
+        valid = (
+            torch.isfinite(query).all(dim=-1)
+            & (query[:, 0] >= 0)
+            & (query[:, 0] <= processed.shape[-1] - 1)
+            & (query[:, 1] >= 0)
+            & (query[:, 1] <= processed.shape[-2] - 1)
+        )
+        query = query[valid]
+        if query.numel() == 0:
+            empty = torch.empty(0, n_frames, 2, device=self.device, dtype=torch.float32)
+            return {
+                "tracks_uv": empty,
+                "visibility": torch.empty(0, n_frames, device=self.device, dtype=torch.bool),
+                "confidence": torch.empty(0, n_frames, device=self.device, dtype=torch.float32),
+            }
+
+        order = torch.arange(n_frames, device=self.device)
+        if int(query_frame_index) != 0:
+            q = int(query_frame_index)
+            order = torch.cat(
+                [
+                    torch.tensor([q], device=self.device, dtype=torch.long),
+                    torch.tensor([i for i in range(n_frames) if i != q], device=self.device, dtype=torch.long),
+                ]
+            )
+        processed = processed.index_select(0, order)
+        preds = self._forward_heads(
+            processed.unsqueeze(0),
+            use_adapters=use_adapters,
+            return_features=False,
+            query_points=query.unsqueeze(0),
+        )
+        if "track" not in preds:
+            raise RuntimeError("VGGT track head did not return tracks")
+
+        inv_order = torch.argsort(order)
+        tracks = preds["track"].squeeze(0).float().index_select(0, inv_order)
+        vis = preds["track_vis"].squeeze(0).float().index_select(0, inv_order)
+        conf = preds["track_conf"].squeeze(0).float().index_select(0, inv_order)
+
+        tracks[..., 0] = (tracks[..., 0] + float(meta.crop_left)) / float(sx)
+        tracks[..., 1] = (tracks[..., 1] + float(meta.crop_top)) / float(sy)
+
+        h, w = meta.input_hw
+        in_bounds = (
+            torch.isfinite(tracks).all(dim=-1)
+            & (tracks[..., 0] >= 0)
+            & (tracks[..., 0] <= w - 1)
+            & (tracks[..., 1] >= 0)
+            & (tracks[..., 1] <= h - 1)
+        )
+        visible = (vis > float(visibility_threshold)) & (conf > float(confidence_threshold)) & in_bounds
+        tracks = tracks.permute(1, 0, 2).contiguous()
+        visible = visible.permute(1, 0).contiguous()
+        conf = conf.permute(1, 0).contiguous().clamp(0.0, 1.0)
+        tracks = torch.where(visible.unsqueeze(-1), tracks, torch.full_like(tracks, float("nan")))
+        return {"tracks_uv": tracks, "visibility": visible, "confidence": conf}

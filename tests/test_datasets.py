@@ -7,15 +7,15 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from recon_tta.datasets.co3dv2 import iter_co3dv2_sequences
-from recon_tta.datasets.dtu import iter_dtu_sequences
-from recon_tta.datasets.eth3d import iter_eth3d_sequences
-from recon_tta.datasets.kitti_depth import iter_kitti_depth_sequences
-from recon_tta.datasets.manifest import iter_manifest_sequences
-from recon_tta.datasets.neural_rgbd import iter_neural_rgbd_sequences
-from recon_tta.datasets.sample import SequenceSample, depth_sequence_to_world_points, invert_se3
-from recon_tta.datasets.sampling import select_frame_indices
-from recon_tta.datasets.spring import iter_spring_sequences
+from recon_tta.data.datasets.co3dv2 import iter_co3dv2_sequences
+from recon_tta.data.datasets.dtu import iter_dtu_sequences
+from recon_tta.data.datasets.eth3d import iter_eth3d_sequences
+from recon_tta.data.datasets.kitti_depth import iter_kitti_depth_sequences
+from recon_tta.data.datasets.manifest import iter_manifest_sequences
+from recon_tta.data.datasets.neural_rgbd import iter_neural_rgbd_sequences
+from recon_tta.data.sample import SequenceSample, depth_sequence_to_world_points, invert_se3
+from recon_tta.data.sampling import select_frame_indices
+from recon_tta.data.datasets.spring import iter_spring_sequences
 
 
 def test_sequence_sample_and_sampling():
@@ -121,6 +121,33 @@ def test_co3dv2_zip_loader_smoke(tmp_path: Path):
     sample = next(iter_co3dv2_sequences(root=str(tmp_path), image_width=4))
     assert sample.sequence_id == "cake/seq0"
     assert sample.rgb_nhwc.shape[:3] == (1, 5, 4)
+
+
+def test_co3dv2_dedupes_dir_and_zip_sources(tmp_path: Path):
+    ann = {
+        "sequence_name": "seq0",
+        "frame_number": 0,
+        "image": {"path": "cake/seq0/images/frame000001.jpg", "size": [4, 5]},
+        "depth": {"path": "cake/seq0/depths/frame000001.jpg.geometric.png", "scale_adjustment": 1.0},
+        "viewpoint": {"R": np.eye(3).tolist(), "T": [0, 0, 1], "focal_length": [1.0, 1.0], "principal_point": [0.0, 0.0]},
+    }
+    category_dir = tmp_path / "cake"
+    category_dir.mkdir()
+    (category_dir / "frame_annotations.jgz").write_bytes(gzip.compress(json.dumps([ann]).encode()))
+    _save_rgb(category_dir / "seq0" / "images" / "frame000001.jpg", shape=(5, 4, 3))
+    depth = np.ones((5, 4), dtype=np.float16)
+    depth_png = np.frombuffer(depth.tobytes(), dtype=np.uint16).reshape(5, 4)
+    depth_path = category_dir / "seq0" / "depths" / "frame000001.jpg.geometric.png"
+    depth_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(depth_png).save(depth_path)
+
+    with ZipFile(tmp_path / "co3d.zip", "w") as zf:
+        zf.writestr("cake/frame_annotations.jgz", gzip.compress(json.dumps([ann]).encode()))
+        zf.write(category_dir / "seq0" / "images" / "frame000001.jpg", "cake/seq0/images/frame000001.jpg")
+        zf.write(depth_path, "cake/seq0/depths/frame000001.jpg.geometric.png")
+
+    samples = list(iter_co3dv2_sequences(root=str(tmp_path), scenes=["cake"], sequence_ids=["seq0"], image_width=4))
+    assert [sample.sequence_id for sample in samples] == ["cake/seq0"]
 
 
 def test_spring_extracted_loader_smoke(tmp_path: Path):

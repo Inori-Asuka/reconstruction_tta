@@ -7,7 +7,7 @@ from pathlib import Path
 from tqdm import tqdm
 
 from recon_tta.config import TTAConfig
-from recon_tta.datasets import build_dataset, normalize_dataset_name
+from recon_tta.data import build_dataloader, build_dataset, normalize_dataset_name
 from recon_tta.models import VGGTPeftWrapper
 from recon_tta.training.optimize import adapt_sequence
 from recon_tta.training.state import save_peft_state
@@ -46,13 +46,20 @@ def run_tta(config: TTAConfig, *, dataset=None, wrapper=None) -> dict:
         split=config.data.split,
         image_width=config.data.image_width,
     )
+    loader = build_dataloader(
+        samples,
+        num_workers=config.data.num_workers,
+        pin_memory=config.data.pin_memory,
+        prefetch_factor=config.data.prefetch_factor,
+        persistent_workers=config.data.persistent_workers,
+    )
     run_root = prepare_output_dir(adapt_run_root(config, dataset_name), overwrite=config.overwrite)
     write_json(run_root / "adapt_config.json", config.to_dict())
     wrapper = wrapper or VGGTPeftWrapper(config.checkpoint, device=config.device).load()
 
     rows = []
     total_frames = 0
-    for sample in tqdm(samples, desc=f"tta:{dataset_name}", dynamic_ncols=True):
+    for sample in tqdm(loader, desc=f"tta:{dataset_name}", dynamic_ncols=True):
         total_frames += sample.num_frames
         seq_dir = sequence_dir(run_root, sample.sequence_id)
         result = adapt_sequence(wrapper, rgb_nhwc_to_n3hw(sample.rgb_nhwc), config, sample=sample)
@@ -67,8 +74,15 @@ def run_tta(config: TTAConfig, *, dataset=None, wrapper=None) -> dict:
         write_jsonl(seq_dir / "adapt_metrics.jsonl", result["metric_rows"])
         if "prediction" in result:
             _save_prediction_cache(seq_dir, result["prediction"])
+        if "selection" in result:
+            write_json(seq_dir / "selection.json", result["selection"])
         final = result["metric_rows"][-1] if result["metric_rows"] else {}
-        rows.append({"sequence_id": sample.sequence_id, "num_frames": sample.num_frames, **{k: v for k, v in final.items() if k != "step"}})
+        summary_row = {"sequence_id": sample.sequence_id, "num_frames": sample.num_frames}
+        summary_row.update({k: v for k, v in final.items() if k != "step"})
+        if "selection" in result:
+            summary_row.update({k: v for k, v in result["selection"].items() if k != "metric"})
+            summary_row["selection_metric"] = result["selection"].get("metric")
+        rows.append(summary_row)
 
     summary = {
         "task": "vggt_tta",

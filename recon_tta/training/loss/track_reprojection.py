@@ -106,10 +106,13 @@ def compute_track_reprojection_loss(
     tracks_uv: torch.Tensor | None = None,
     track_visibility: torch.Tensor | None = None,
     track_confidence: torch.Tensor | None = None,
+    static_mask_nhw: torch.Tensor | None = None,
     edge_offsets: tuple[int, ...] = (1,),
     bidirectional: bool = False,
     huber_delta: float = 1.0,
     min_depth: float = 1.0e-4,
+    max_reproj_px: float = 50.0,
+    residual_quantile: float = 1.0,
 ) -> dict[str, torch.Tensor | int]:
     """Geometric reprojection loss using pre-computed point tracks.
 
@@ -120,10 +123,13 @@ def compute_track_reprojection_loss(
                    Each track may be NaN for invisible frames.
         track_visibility: Boolean visibility mask [T, N] (True = visible).
         track_confidence: Optional confidence weights [T, N] in [0, 1].
+        static_mask_nhw: Optional static-pixel mask [N,H,W], True = usable.
         edge_offsets: Frame-gap sizes for constructing track pairs.
         bidirectional: If True, evaluate reprojection in both directions.
         huber_delta: Huber loss delta parameter.
         min_depth: Minimum depth threshold for valid backprojection.
+        max_reproj_px: Clamp raw reprojection residual to this value.
+        residual_quantile: Keep the lowest-residual fraction per pair.
 
     Returns:
         Dict with ``loss``, ``reproj_error``, ``num_valid_tracks``, ``valid_track_ratio``.
@@ -183,6 +189,16 @@ def compute_track_reprojection_loss(
         src_pts_gt = src_tracks[visible]
         w = conf[visible]
 
+        if static_mask_nhw is not None:
+            ref_static = _sample_bool_mask(static_mask_nhw[ref_idx], ref_pts)
+            src_static = _sample_bool_mask(static_mask_nhw[src_idx], src_pts_gt)
+            static = ref_static & src_static
+            if not static.any():
+                continue
+            ref_pts = ref_pts[static]
+            src_pts_gt = src_pts_gt[static]
+            w = w[static]
+
         # Backproject track points in reference frame
         pts_3d = backproject_tracks(ref_pts, depth[ref_idx], intr[ref_idx])
 
@@ -198,10 +214,18 @@ def compute_track_reprojection_loss(
         src_pts_pred = project_points(pts_3d, c2w[ref_idx], intr[src_idx], w2c[src_idx])
 
         # Robust reprojection error
-        reproj = huber_loss(
-            (src_pts_pred - src_pts_gt).norm(dim=-1),
-            delta=huber_delta,
-        )
+        residual = (src_pts_pred - src_pts_gt).norm(dim=-1).clamp_max(float(max_reproj_px))
+        trim_q = min(max(float(residual_quantile), 0.0), 1.0)
+        if trim_q < 1.0 and residual.numel() > 8:
+            threshold = torch.quantile(residual.detach().float(), trim_q).to(
+                device=residual.device,
+                dtype=residual.dtype,
+            )
+            keep = residual.detach() <= threshold
+            if keep.any():
+                residual = residual[keep]
+                w = w[keep]
+        reproj = huber_loss(residual, delta=huber_delta)
         errors.append((w * reproj).sum())
         valid_counts.append(w.sum().clamp_min(1))
 
@@ -219,3 +243,11 @@ def compute_track_reprojection_loss(
         "num_valid_tracks": int(total_count.item()),
         "valid_track_ratio": total_count / max(1, len(pairs) * visible.shape[0]),
     }
+
+
+def _sample_bool_mask(mask_hw: torch.Tensor, points_uv: torch.Tensor) -> torch.Tensor:
+    """Nearest-neighbor sample a boolean mask at pixel coordinates."""
+    height, width = mask_hw.shape
+    u = points_uv[:, 0].round().long().clamp(0, width - 1)
+    v = points_uv[:, 1].round().long().clamp(0, height - 1)
+    return mask_hw[v, u].bool()

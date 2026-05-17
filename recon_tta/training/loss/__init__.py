@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .ba_distill import compute_ba_distill_loss
 from .consensus_consistency import compute_consensus_consistency_loss
 from .conf_self_training import compute_conf_self_training_loss
 from .depth_consistency import compute_depth_consistency_loss
@@ -23,8 +24,10 @@ from .photometric import SSIM, compute_photometric_loss
 from .pointmap_consistency import compute_pointmap_consistency_loss
 from .pose_cycle import compute_pose_cycle_loss
 from .regularization import compute_adapter_delta_l2
+from .sparse_geometric import compute_sparse_geometric_loss
 from .subset_consistency import compute_subset_consistency_loss
 from .temporal_smoothness import compute_temporal_smoothness_loss
+from .teacher_feature_metric import compute_teacher_feature_metric_loss
 from .track_reprojection import compute_track_reprojection_loss
 
 # ---------------------------------------------------------------------------
@@ -144,6 +147,54 @@ LOSS_REGISTRY: dict[str, dict[str, Any]] = {
         "needs_features": True,
         "is_param_loss": False,
     },
+    "teacher_feature_metric": {
+        "fn": compute_teacher_feature_metric_loss,
+        "default_params": {
+            "edge_offsets": (1,),
+            "bidirectional": False,
+            "huber_delta": 0.25,
+            "normalize_features": True,
+            "use_confidence_weight": True,
+            "confidence_power": 1.0,
+            "residual_quantile": 0.8,
+            "min_depth": 1.0e-4,
+            "feature_key": "features_s2chw",
+        },
+        "needs_teacher": False,
+        "needs_teacher_full": True,
+        "needs_wrapper": False,
+        "needs_features": True,
+        "is_param_loss": False,
+    },
+    "ba_distill": {
+        "fn": compute_ba_distill_loss,
+        "default_params": {
+            "edge_offsets": (1, 2),
+            "bidirectional": False,
+            "lambda_reproj": 1.0,
+            "lambda_pose": 0.05,
+            "lambda_point": 0.1,
+            "lambda_scale": 0.01,
+            "huber_delta": 3.0,
+            "residual_trim_quantile": 0.7,
+            "min_factors": 100,
+            "min_depth": 1.0e-4,
+            "max_reproj_px": 5.0,
+            "use_tracks": True,
+            "use_matches": True,
+            "use_static_mask": True,
+            "use_frozen_residual_filter": True,
+            "max_frozen_reproj_px": 5.0,
+            "detach_target": True,
+            "sim3_align": True,
+        },
+        "needs_teacher": False,
+        "needs_teacher_full": True,
+        "needs_wrapper": False,
+        "needs_features": False,
+        "needs_sequence_inputs": True,
+        "is_param_loss": False,
+    },
     # -----------------------------------------------------------------------
     # New objectives
     # -----------------------------------------------------------------------
@@ -243,6 +294,22 @@ LOSS_REGISTRY: dict[str, dict[str, Any]] = {
         "needs_features": False,
         "is_param_loss": False,
     },
+    "sparse_geometric": {
+        "fn": compute_sparse_geometric_loss,
+        "default_params": {
+            "num_points": 512,
+            "edge_offsets": (1, 2),
+            "huber_delta": 1.0,
+            "min_depth": 1.0e-4,
+            "lambda_3d": 0.1,
+            "max_reproj_px": 30.0,
+        },
+        "needs_teacher": False,
+        "needs_teacher_full": False,
+        "needs_wrapper": False,
+        "needs_features": False,
+        "is_param_loss": False,
+    },
 }
 
 SUPPORTED_OBJECTIVES = frozenset(LOSS_REGISTRY)
@@ -261,6 +328,7 @@ __all__ = [
     "SSIM",
     "SUPPORTED_OBJECTIVES",
     "compute_adapter_delta_l2",
+    "compute_ba_distill_loss",
     "compute_consensus_consistency_loss",
     "compute_conf_self_training_loss",
     "compute_depth_consistency_loss",

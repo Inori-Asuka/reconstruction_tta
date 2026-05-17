@@ -15,8 +15,8 @@
 #   # Only specific datasets:
 #   DATASETS="7scenes,kitti_odometry" bash scripts/run_frozen_baseline_all.sh
 #
-#   # Skip prediction saving (faster, less disk):
-#   SAVE_PRED_FLAG="--no-save-pred" bash scripts/run_frozen_baseline_all.sh
+#   # Save predictions as well as metrics:
+#   SAVE_PRED_FLAG="" bash scripts/run_frozen_baseline_all.sh
 # ============================================================================
 
 set -euo pipefail
@@ -32,18 +32,56 @@ NUM_GPUS="${NUM_GPUS:-8}"
 PROCS_PER_GPU="${PROCS_PER_GPU:-2}"
 TOTAL_WORKERS=$((NUM_GPUS * PROCS_PER_GPU))
 
-SAVE_PRED_FLAG="${SAVE_PRED_FLAG:-}"
 LOG_DIR="${LOG_DIR:-${OUTPUT_ROOT}/worker_logs}"
 
 # Comma-separated list of datasets to run (default: all from config)
 DATASETS="${DATASETS:-}"
 
+# Metrics-only by default. Set SAVE_PRED_FLAG="" to save per-sequence preds.
+SAVE_PRED_FLAG="${SAVE_PRED_FLAG---no-save-pred}"
+
 # --- Setup -------------------------------------------------------------------
 cd "${PROJECT_ROOT}"
 mkdir -p "${OUTPUT_ROOT}" "${LOG_DIR}"
 
-# Resolve Python
-PYTHON_BIN="${PYTHON_BIN:-$(which python3 || echo python3)}"
+if [[ "${ACTIVATE_CONDA:-1}" == "1" ]]; then
+    if [[ -f "${CONDA_BASE:-/wly/miniconda3}/etc/profile.d/conda.sh" ]]; then
+        # shellcheck disable=SC1091
+        source "${CONDA_BASE:-/wly/miniconda3}/etc/profile.d/conda.sh"
+    elif command -v conda >/dev/null 2>&1; then
+        # shellcheck disable=SC1090
+        source "$(conda info --base)/etc/profile.d/conda.sh"
+    else
+        echo "WARN: conda not found; using current Python environment."
+    fi
+    if command -v conda >/dev/null 2>&1; then
+        conda activate "${CONDA_ENV}"
+    fi
+fi
+
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
+
+# Resolve Python after environment activation.
+PYTHON_BIN="${PYTHON_BIN:-python}"
+
+if [[ ! -f "${CHECKPOINT}" ]]; then
+    echo "ERROR: checkpoint not found: ${CHECKPOINT}"
+    exit 1
+fi
+
+EXPECTED_CUDA_DEVICE_COUNT="${NUM_GPUS}" "${PYTHON_BIN}" - <<'PY'
+import os
+import torch
+
+expected = int(os.environ["EXPECTED_CUDA_DEVICE_COUNT"])
+count = torch.cuda.device_count()
+print(f"[preflight] python={os.sys.executable}")
+print(f"[preflight] torch={torch.__version__} cuda={torch.version.cuda}")
+print(f"[preflight] cuda_available={torch.cuda.is_available()} cuda_count={count}")
+if not torch.cuda.is_available() or count < expected:
+    raise SystemExit(f"expected at least {expected} CUDA devices, got {count}")
+PY
 
 echo "======================================================================"
 echo "FROZEN VGGT BASELINE — SINGLE-NODE MULTI-GPU EVALUATION"
@@ -57,7 +95,7 @@ echo "  GPUs:          ${NUM_GPUS}"
 echo "  Procs/GPU:     ${PROCS_PER_GPU}"
 echo "  Total workers: ${TOTAL_WORKERS}"
 echo "  Log dir:       ${LOG_DIR}"
-echo "  Save pred:     $([[ -z "${SAVE_PRED_FLAG}" ]] && echo "yes" || echo "no")"
+echo "  Save pred:     $([[ "${SAVE_PRED_FLAG}" == *"--no-save-pred"* ]] && echo "no" || echo "yes")"
 echo "======================================================================"
 
 # --- Resolve dataset list ----------------------------------------------------

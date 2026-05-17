@@ -98,7 +98,7 @@ def main() -> None:
 
     # --- Late imports after potential sys.path manipulation ---
     import torch
-    from recon_tta.datasets import build_dataset, normalize_dataset_name
+    from recon_tta.data import build_dataset, normalize_dataset_name
     from recon_tta.evaluation.saved_state import evaluate_frozen_baseline
     from recon_tta.models import VGGTPeftWrapper
     from recon_tta.utils.io import prepare_output_dir
@@ -113,20 +113,46 @@ def main() -> None:
     if "root" not in build_kwargs:
         build_kwargs["root"] = None  # let the loader use its default
 
-    print(f"  Building dataset: {normalized} with {build_kwargs}")
-    all_samples = list(build_dataset(normalized, **build_kwargs))
-    total_sequences = len(all_samples)
-    print(f"  Total sequences: {total_sequences}")
+    # If the config pins concrete sequence_ids, shard those lightweight IDs
+    # before loading image/depth arrays.  This avoids every worker materializing
+    # the full dataset just to discard most sequences.
+    explicit_sequence_ids = build_kwargs.get("sequence_ids")
+    if explicit_sequence_ids is not None:
+        all_sequence_ids = [str(item) for item in explicit_sequence_ids]
+        total_sequences = len(all_sequence_ids)
+        my_indices = list(range(args.worker_rank, total_sequences, args.num_workers))
+        my_sequence_ids = [all_sequence_ids[i] for i in my_indices]
+        print(f"  Total sequences: {total_sequences} (explicit sequence_ids)")
+        print(
+            "  Worker shard: "
+            f"{len(my_sequence_ids)} sequences "
+            f"(indices {my_indices[0] if my_indices else 'none'}..{my_indices[-1] if my_indices else 'none'})"
+        )
+        if not my_sequence_ids:
+            print("  No sequences assigned to this worker — exiting before model load.")
+            return
+        build_kwargs["sequence_ids"] = my_sequence_ids
+        print(f"  Assigned sequence_ids: {my_sequence_ids}")
+        print(f"  Building dataset: {normalized} with {build_kwargs}")
+        my_samples = list(build_dataset(normalized, **build_kwargs))
+    else:
+        print(f"  Building dataset: {normalized} with {build_kwargs}")
+        all_samples = list(build_dataset(normalized, **build_kwargs))
+        total_sequences = len(all_samples)
+        print(f"  Total sequences: {total_sequences}")
 
-    if total_sequences == 0:
-        print("  No sequences found — exiting.")
-        return
+        if total_sequences == 0:
+            print("  No sequences found — exiting.")
+            return
 
-    # --- Shard sequences across workers ---
-    # Each worker processes sequences [rank, rank+num_workers, rank+2*num_workers, ...]
-    my_indices = list(range(args.worker_rank, total_sequences, args.num_workers))
-    my_samples = [all_samples[i] for i in my_indices]
-    print(f"  Worker shard: {len(my_samples)} sequences (indices {my_indices[0] if my_indices else 'none'}..{my_indices[-1] if my_indices else 'none'})")
+        # Fallback for configs without explicit IDs: shard after loading.
+        my_indices = list(range(args.worker_rank, total_sequences, args.num_workers))
+        my_samples = [all_samples[i] for i in my_indices]
+        print(
+            "  Worker shard: "
+            f"{len(my_samples)} sequences "
+            f"(indices {my_indices[0] if my_indices else 'none'}..{my_indices[-1] if my_indices else 'none'})"
+        )
 
     if not my_samples:
         print("  No sequences assigned to this worker — exiting.")

@@ -10,11 +10,11 @@ import torch
 from tqdm import tqdm
 
 from recon_tta.config import TTAConfig
-from recon_tta.datasets import build_dataset, normalize_dataset_name
+from recon_tta.data import build_dataset, normalize_dataset_name
+from recon_tta.data.sample import depth_sequence_to_world_points
 from recon_tta.evaluation.depth import compute_depth_metrics, sequence_disparity_scale_shift_align
 from recon_tta.evaluation.pose import compute_pose_metrics
 from recon_tta.evaluation.reconstruction import compute_reconstruction_metrics, depth_prediction_to_world_points, flatten_valid_points
-from recon_tta.datasets.sample import depth_sequence_to_world_points
 from recon_tta.models import VGGTPeftWrapper
 from recon_tta.training.state import load_peft_state
 from recon_tta.utils.io import mean_numeric, prepare_output_dir, save_npy, sequence_dir, write_standard_outputs

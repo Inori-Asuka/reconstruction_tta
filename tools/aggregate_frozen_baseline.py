@@ -16,8 +16,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
+
+
+METRIC_EXCLUDE = {"task", "num_sequences", "save_pred"}
 
 
 def find_rank_dirs(root: Path) -> dict[str, list[Path]]:
@@ -41,6 +45,33 @@ def load_rank_results(rank_dir: Path) -> dict:
     return json.loads((rank_dir / ".done").read_text())
 
 
+def load_task_rows(rank_dir: Path, task_name: str) -> list[dict]:
+    path = rank_dir / task_name / "metrics_per_sequence.jsonl"
+    if not path.is_file():
+        return []
+    rows = []
+    for line in path.read_text().splitlines():
+        if line.strip():
+            rows.append(json.loads(line))
+    return rows
+
+
+def mean_numeric(rows: list[dict]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    keys = sorted(set().union(*(row.keys() for row in rows)) if rows else [])
+    for key in keys:
+        vals = []
+        for row in rows:
+            value = row.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                value = float(value)
+                if not math.isnan(value):
+                    vals.append(value)
+        if vals:
+            out[key] = sum(vals) / len(vals)
+    return out
+
+
 def collect_all_metrics(root: Path) -> dict[str, dict]:
     """Collect per-dataset aggregated metrics.
 
@@ -52,7 +83,8 @@ def collect_all_metrics(root: Path) -> dict[str, dict]:
 
     for ds_name, rank_dirs in sorted(datasets.items()):
         total_sequences = 0
-        task_accum: dict[str, dict[str, float]] = {}
+        task_rows: dict[str, list[dict]] = {}
+        task_summary_accum: dict[str, dict[str, list[float]]] = {}
 
         for rank_dir in rank_dirs:
             try:
@@ -64,15 +96,30 @@ def collect_all_metrics(root: Path) -> dict[str, dict]:
             total_sequences += info.get("num_sequences", 0)
 
             for task_name, task_metrics in info.get("results", {}).items():
-                if task_name not in task_accum:
-                    task_accum[task_name] = {}
+                rows = load_task_rows(rank_dir, task_name)
+                if rows:
+                    task_rows.setdefault(task_name, []).extend(rows)
+                    continue
+
+                # Fallback for older outputs that only have per-rank summaries.
+                if task_name not in task_summary_accum:
+                    task_summary_accum[task_name] = {}
                 for k, v in task_metrics.items():
                     if isinstance(v, (int, float)):
-                        task_accum[task_name].setdefault(k, []).append(v)
+                        task_summary_accum[task_name].setdefault(k, []).append(float(v))
 
-        # Average across workers
         task_avgs: dict[str, dict[str, float]] = {}
-        for task_name, metric_lists in task_accum.items():
+        for task_name, rows in task_rows.items():
+            task_avgs[task_name] = mean_numeric(
+                [{k: v for k, v in row.items() if k != "sequence_id"} for row in rows]
+            )
+            task_avgs[task_name]["num_sequences"] = len(rows)
+
+        # Older outputs: average across worker summaries as a best-effort
+        # fallback. New outputs use the exact per-sequence rows above.
+        for task_name, metric_lists in task_summary_accum.items():
+            if task_name in task_avgs:
+                continue
             task_avgs[task_name] = {
                 k: sum(vals) / max(len(vals), 1) for k, vals in metric_lists.items()
             }
@@ -92,7 +139,7 @@ def print_markdown_table(all_results: dict[str, dict]) -> None:
     metric_keys = set()
     for ds_results in all_results.values():
         for task_metrics in ds_results["tasks"].values():
-            metric_keys.update(task_metrics.keys())
+            metric_keys.update(k for k in task_metrics.keys() if k not in METRIC_EXCLUDE)
 
     # Prioritize common metrics
     priority_order = [
@@ -180,7 +227,7 @@ def _write_csv(csv_path: Path, all_results: dict) -> None:
     metric_keys = set()
     for ds_results in all_results.values():
         for task_metrics in ds_results["tasks"].values():
-            metric_keys.update(task_metrics.keys())
+            metric_keys.update(k for k in task_metrics.keys() if k not in METRIC_EXCLUDE)
 
     priority_order = [
         "AbsRel", "RMSE", "Delta1", "ATE", "RPE_trans", "RPE_rot",

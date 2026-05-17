@@ -23,4 +23,7 @@ third_party/*/.git/
 .DS_Store
 .idea/
 .vscode/
-
+configs/
+demo/
+docs/
+tests/

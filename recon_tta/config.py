@@ -47,14 +47,29 @@ class DataConfig:
     sampling_strategy: str = "uniform"
     max_candidate_frames: int | None = 300
     image_width: int | None = None
+    num_workers: int = 0
+    pin_memory: bool = False
+    prefetch_factor: int | None = None
+    persistent_workers: bool = False
 
     def __post_init__(self) -> None:
         self.name = str(self.name).strip().lower()
         self.split = None if self.split is None else str(self.split).strip()
         self.scenes = tuple(str(item) for item in _tuple(self.scenes))
         self.sequence_ids = tuple(str(item) for item in _tuple(self.sequence_ids))
+        self.num_workers = int(self.num_workers)
+        self.pin_memory = bool(self.pin_memory)
+        if self.prefetch_factor is not None:
+            self.prefetch_factor = int(self.prefetch_factor)
+        self.persistent_workers = bool(self.persistent_workers)
         if self.sampling_strategy not in {"head", "uniform"}:
             raise ValueError(f"Unsupported sampling_strategy: {self.sampling_strategy}")
+        if self.num_workers < 0:
+            raise ValueError("num_workers must be non-negative")
+        if self.prefetch_factor is not None and self.prefetch_factor <= 0:
+            raise ValueError("prefetch_factor must be positive when set")
+        if self.persistent_workers and self.num_workers == 0:
+            raise ValueError("persistent_workers requires num_workers > 0")
 
 
 @dataclass
@@ -105,6 +120,7 @@ class ObjectiveConfig:
     subset_consistency: dict[str, Any] = field(default_factory=dict)
     pointmap_consistency: dict[str, Any] = field(default_factory=dict)
     feature_metric: dict[str, Any] = field(default_factory=dict)
+    teacher_feature_metric: dict[str, Any] = field(default_factory=dict)
     pose_cycle: dict[str, Any] = field(default_factory=dict)
     depth_consistency: dict[str, Any] = field(default_factory=dict)
     ordinal_depth: dict[str, Any] = field(default_factory=dict)
@@ -112,6 +128,8 @@ class ObjectiveConfig:
     flow_supervision: dict[str, Any] = field(default_factory=dict)
     conf_self_training: dict[str, Any] = field(default_factory=dict)
     consensus_consistency: dict[str, Any] = field(default_factory=dict)
+    sparse_geometric: dict[str, Any] = field(default_factory=dict)
+    ba_distill: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.names = tuple(_objective_name(name) for name in _tuple(self.names))
@@ -119,6 +137,26 @@ class ObjectiveConfig:
         if unknown:
             raise ValueError(f"Unsupported objectives: {unknown}")
         self.weights = {_objective_name(k): float(v) for k, v in self.weights.items()}
+
+
+@dataclass
+class SafeUpdateConfig:
+    enabled: bool = False
+    metric: str = "heldout_total"
+    min_improvement: float = 0.0
+    max_track_residual_increase: float = 0.02
+    max_match_residual_increase: float = 0.02
+    rollback_on_nan: bool = True
+    rollback_on_inf: bool = True
+    keep_best_state: bool = True
+
+    def __post_init__(self) -> None:
+        self.metric = str(self.metric).strip().lower()
+        if self.metric not in {"heldout_total"}:
+            raise ValueError(f"Unsupported safe_update metric: {self.metric}")
+        self.min_improvement = float(self.min_improvement)
+        self.max_track_residual_increase = float(self.max_track_residual_increase)
+        self.max_match_residual_increase = float(self.max_match_residual_increase)
 
 
 @dataclass
@@ -138,15 +176,31 @@ class TTAConfig:
     save_pred_cache: bool = False
     step_metric: str = "none"
     step_metric_interval: int = 1
+    selection_metric: str = "none"
+    selection_interval: int = 10
+    selection_window_size: int | None = None
+    selection_min_step: int = -1
+    selection_window_offset: int = 100000
+    selection_include_regularization: bool = False
+    safe_update: SafeUpdateConfig = field(default_factory=SafeUpdateConfig)
 
     def __post_init__(self) -> None:
         self.step_metric = str(self.step_metric).lower()
         if self.step_metric not in {"none", "pose_ate", "depth_absrel", "pose_ate_absrel"}:
             raise ValueError(f"Unsupported step_metric: {self.step_metric}")
+        self.selection_metric = str(self.selection_metric).lower()
+        if self.selection_metric not in {"none", "heldout_selfsup", "loss_total"}:
+            raise ValueError(f"Unsupported selection_metric: {self.selection_metric}")
         if self.n_steps <= 0:
             raise ValueError("n_steps must be positive")
         if self.opt_window_size <= 0:
             raise ValueError("opt_window_size must be positive")
+        if self.selection_interval <= 0 and self.selection_metric != "none":
+            raise ValueError("selection_interval must be positive")
+        if self.selection_window_size is not None and self.selection_window_size <= 0:
+            raise ValueError("selection_window_size must be positive when set")
+        if not isinstance(self.safe_update, SafeUpdateConfig):
+            self.safe_update = SafeUpdateConfig(**dict(self.safe_update or {}))
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "TTAConfig":
@@ -154,6 +208,7 @@ class TTAConfig:
         raw["data"] = DataConfig(**dict(raw["data"]))
         raw["adapter"] = AdapterConfig(**dict(raw.get("adapter") or {}))
         raw["objectives"] = ObjectiveConfig(**dict(raw.get("objectives") or {}))
+        raw["safe_update"] = SafeUpdateConfig(**dict(raw.get("safe_update") or {}))
         return cls(**raw)
 
     def to_dict(self) -> dict[str, Any]:

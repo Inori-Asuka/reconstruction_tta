@@ -50,6 +50,7 @@ def compute_match_reprojection_loss(
     *,
     matches: list[dict[str, torch.Tensor]] | None = None,
     frame_indices: torch.Tensor | None = None,
+    static_mask_nhw: torch.Tensor | None = None,
     huber_delta: float = 1.0,
     min_depth: float = 1.0e-4,
     max_reproj_px: float = 50.0,
@@ -65,6 +66,7 @@ def compute_match_reprojection_loss(
                  When None, returns zero loss (useful as a no-op placeholder).
         frame_indices: Which global frame indices correspond to the window
                        (needed when the window is a subset of all frames).
+        static_mask_nhw: Optional static-pixel mask [N,H,W], True = usable.
         huber_delta: Huber loss delta (pixels).
         min_depth: Minimum depth for valid backprojection.
         max_reproj_px: Clamp reprojection error per-match to this maximum.
@@ -99,11 +101,21 @@ def compute_match_reprojection_loss(
 
         i_local = global_to_local[i_global]
         j_local = global_to_local[j_global]
-        pts_i = match["pts_i"].to(device=rgb_n3hw.device, dtype=torch.float32)
-        pts_j = match["pts_j"].to(device=rgb_n3hw.device, dtype=torch.float32)
+        pts_i = torch.as_tensor(match["pts_i"], device=rgb_n3hw.device, dtype=torch.float32)
+        pts_j = torch.as_tensor(match["pts_j"], device=rgb_n3hw.device, dtype=torch.float32)
         conf = match.get("conf", torch.ones(pts_i.shape[0], device=rgb_n3hw.device))
         if conf is not None:
-            conf = conf.to(device=rgb_n3hw.device, dtype=torch.float32)
+            conf = torch.as_tensor(conf, device=rgb_n3hw.device, dtype=torch.float32)
+
+        if static_mask_nhw is not None:
+            static_i = _sample_bool_mask(static_mask_nhw[i_local], pts_i)
+            static_j = _sample_bool_mask(static_mask_nhw[j_local], pts_j)
+            static = static_i & static_j
+            if not static.any():
+                continue
+            pts_i = pts_i[static]
+            pts_j = pts_j[static]
+            conf = conf[static]
 
         # Backproject reference points (frame i)
         pts_3d = backproject_tracks(pts_i, depth[i_local], intr[i_local])
@@ -136,3 +148,11 @@ def compute_match_reprojection_loss(
         "num_matches": int(total_matches),
         "match_ratio": torch.tensor(total_matches / max(1, len(matches)), device=rgb_n3hw.device),
     }
+
+
+def _sample_bool_mask(mask_hw: torch.Tensor, points_uv: torch.Tensor) -> torch.Tensor:
+    """Nearest-neighbor sample a boolean mask at pixel coordinates."""
+    height, width = mask_hw.shape
+    u = points_uv[:, 0].round().long().clamp(0, width - 1)
+    v = points_uv[:, 1].round().long().clamp(0, height - 1)
+    return mask_hw[v, u].bool()
